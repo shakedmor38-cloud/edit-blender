@@ -52,9 +52,11 @@ for s in SH:
 a=T['hi']['t0']; put(fx,pop(520),a+.64,.35)
 a=T['title']['t0']; q=a+.94; put(fx,boom(),q,.55); [put(fx,tone(440*2**((n-69)/12),.7,4),q+i*.05,.09) for i,n in enumerate((69,73,76,81))]
 a=T['hero']['t0']; [put(fx,tone(440*2**((n-69)/12),1.2,2.2,'sin'),a+.05+i*.07,.10) for i,n in enumerate((60,64,67,72,76))]
-a=T['smug']['t0']; put(fx,pop(260),a+.02,.3)
+a=T['smug']['t0']; put(fx,pop(260),a+.02,.3); t=t_(.5); put(fx,np.sin(2*np.pi*(700*t-520*t*t))*np.sin(np.pi*t/.5),a+.0,.10)
 a=T['sign']['t0']; put(fx,noise(.12,30,300,3000),a+.08,.3); put(fx,tone(1318,.9,5,'sin'),a+.95,.14); put(fx,tone(1760,.9,5,'sin'),a+1.02,.10)
 a=T['phones']['t0']; put(fx,noise(.05,70,900),a+.12,.35); put(fx,kick(),a+.12,.4)
+a=T['ots']['t0']; [put(fx,noise(.02,160,1500,6000),a+.03+i*.065,.22) for i in range(9)]; put(fx,whoosh(.45),a+.5,.35)
+a=T['deadpan']['t0']; [put(fx,pop(f),a+q,.3) for f,q in((620,.25),(700,.85))]
 a=T['game']['t0']
 for i in range(7): put(fx,noise(.13,30,300,6000),a+.12+i*.105,.35)
 put(fx,boom(),hit,.95); put(fx,noise(1.2,4,200,5000),hit,.4)

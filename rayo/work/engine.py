@@ -25,6 +25,10 @@ P=dict(
  shock=dict(f=(2740,880),h=1300,neck=(2800,1480),eyes=[(2510,825,98,133),(2942,890,126,149)],pup=[(2510,855),(2905,905)],pr=50,warp=(2690,1100,1360,165,3,1440),pins=[]),
  rage=dict(f=(1530,1950),h=2200,neck=(1540,3300),eyes=[],pup=[(1155,1985),(1890,1965)],pr=60,warp=(1535,2420,3080,480,0,3260),pins=[],full=1),
  phone=dict(f=(1450,2330),h=2400,neck=(1650,3300),eyes=[(1020,2300,240,120),(1850,2215,275,140)],draw=(1500,2875,185,-1,0),pins=[],full=1,lid=1),
+ side=dict(f=(1290,780),h=900,neck=(1190,1060),eyes=[(1330,712,64,74)],mc=(1392,905,47,.7,4),chin=1045,pins=[((1560,1240),330,(1100,1300),'hand')]),
+ low=dict(f=(1350,420),h=520,neck=(1350,625),eyes=[(1258,400,46,32),(1437,400,46,32)],mc=(1345,494,66,.7,-4),chin=605,pins=[((880,1090),420,(1180,800),'cape'),((1880,1060),360,(1560,800),'capeR')]),
+ high=dict(f=(1400,700),h=640,neck=(1400,915),eyes=[(1263,690,66,64),(1502,660,66,64)],pup=[(1283,682),(1487,660)],pr=27,mc=(1405,846,44,-.6,-4),chin=912,pins=[]),
+ ots=dict(f=(1390,760),h=1000,neck=(1390,1060),eyes=[],pins=[((880,1200),230,(960,1400),'hand'),((2030,1150),230,(1850,1400),'handR')]),
  throw=dict(f=(1850,2450),h=720,neck=(1790,2830),eyes=[(1775,2480,76,54),(2000,2475,58,52)],warp=(1845,2615,2745,120,3,2800),pins=[((1050,2380),300,(1330,2800),'hand')],full=1),
 )
 TWO={'ragehs','scared','whisper','talk','finger','smug','three','sign','phones','hero'}
@@ -32,6 +36,7 @@ _c={}; PM=False; NAT=.66
 def sprite(n):
     if n in _c: return _c[n]
     d=P[n]; k=2 if n in TWO else 1
+    if n in('side','low','high','ots'): k=1
     im=cv2.imread(f'q_{n}.png' if k==2 else (f'P_{n}.png' if n in('desk','throw') else f'p_{n}.png'))
     if d.get('full'): a=np.full(im.shape[:2],255,np.uint8)
     else:
@@ -49,7 +54,6 @@ def sprite(n):
         m=cv2.dilate(m&el.astype(np.uint8),np.ones((int(6*k)|1 if k>=1 else 9,)*2)); clean=(r,cv2.inpaint(pt,m,5,cv2.INPAINT_TELEA))
     if os.path.exists(f'C_{n}.npz'): z=np.load(f'C_{n}.npz'); clean=(tuple(int(v) for v in z['r']),z['pt'])
     _c[n]=(im,k,clean); return _c[n]
-def native(n,o): return 'warp' in P[n] and (o>NAT or n=='rage')
 def sk(w,h,arr=None):
     s=skia.Surface(np.zeros((h,w,4),np.uint8) if arr is None else arr); return s
 def paint(c,st=None,w=1): 
@@ -61,20 +65,58 @@ def over(dst,rgba,x,y):   # premultiplied RGBA from skia onto BGR(A) at x,y
     if x1<=x0 or y1<=y0: return
     s=rgba[y0-y:y1-y,x0-x:x1-x].astype(np.float32); d=dst[y0:y1,x0:x1,:3]; a=s[...,3:]/255
     dst[y0:y1,x0:x1,:3]=np.clip(d*(1-a)+s[...,2::-1]*(a if not PM else 1),0,255).astype(np.uint8)
-def face(n,o,rnd,blink,look):
-    """returns texture with blink / gaze / drawn mouth applied"""
+MS=dict(shock=1.42,scared=1.45,ragehs=1.18,whisper=1.35,desk=1.1,throw=1.0)
+def mspec(n):
+    """mouth centre, half width, smile curve, angle, chin height (p units)"""
+    d=P[n]
+    if n in _m: return _m[n]
+    if 'mc' in d: v=(*d['mc'],d['chin'])
+    elif 'draw' in d: cx,cy,hw,cu,an=d['draw']; v=(cx,cy,hw*1.0,cu,an,cy+d['h']*.155)
+    elif 'warp' in d: cx,t,b,hw,an,ch=d['warp']; v=(cx,t*.66+b*.34,hw*.74*MS.get(n,1),DC.get(n,0),an,ch)
+    else: v=None
+    _m[n]=v; return v
+_m={}
+def draw_mouth(T,n,k,m):
+    cx,cy,hw,cu,an,ch=mspec(n); wd,up,dn,tt,tb,tg,rd=m; R=int(hw*k*2.1); X0,Y0=int(cx*k)-R,int(cy*k)-R
+    buf=np.zeros((2*R,2*R,4),np.uint8); s=skia.Surface(buf); c=s.getCanvas(); c.translate(cx*k-X0,cy*k-Y0); c.rotate(an); h=hw*k; W=h*wd; U=h*up; D=h*dn; cv=cu*h*.16
+    lw=h*.085; ink=(24,12,16)
+    if D+U<h*.07:
+        p=skia.Path(); p.moveTo(-W,-cv*.7); p.quadTo(0,cv*1.3,W,-cv*.7); c.drawPath(p,paint(ink,1,lw*1.15)); s.flushAndSubmit(); over(T,skia_rgba(buf),X0,Y0); return
+    q=.30+.28*rd; e=-cv*.7*(1-rd)   # corners soften and round up for O / U
+    p=skia.Path(); p.moveTo(-W,e); p.cubicTo(-W*(1-.1*rd),e-U*(.5+.8*rd),-W*q,-U+cv*.3,0,-U+cv*.3); p.cubicTo(W*q,-U+cv*.3,W*(1-.1*rd),e-U*(.5+.8*rd),W,e)
+    p.cubicTo(W*(1.0+.02*rd),e+D*.62,W*(.62),D,0,D); p.cubicTo(-W*.62,D,-W*(1.0+.02*rd),e+D*.62,-W,e); p.close()
+    c.drawPath(p,paint((92,20,30))); c.save(); c.clipPath(p,skia.ClipOp.kIntersect,True); H=U+D
+    c.drawOval(skia.Rect.MakeLTRB(-W*.75,-U+H*.22,W*.75,D*1.2),paint((58,10,20)))
+    if tg>.05:
+        ty=D-H*(.12+.34*tg); c.drawOval(skia.Rect.MakeLTRB(-W*.58,ty,W*.62,ty+H*1.1),paint((214,92,94))); c.drawOval(skia.Rect.MakeLTRB(-W*.30,ty+H*.05,W*.12,ty+H*.17),paint((236,138,134)))
+    if tt>.12:
+        th=min(H*.62,h*.27)*tt; g=skia.Path(); g.moveTo(-W*1.1,-U-h); g.lineTo(W*1.1,-U-h); g.lineTo(W*.94,e+th*.55); g.quadTo(0,-U+cv*.6+th*1.35,-W*.94,e+th*.55); g.close(); c.drawPath(g,paint((252,250,244))); c.drawPath(g,paint((120,70,76),1,lw*.35))
+    if tb>.12: th=H*.36*tb; c.drawRect(skia.Rect.MakeLTRB(-W,D-th,W,D+h),paint((240,236,228))); c.drawLine(-W,D-th,W,D-th,paint((120,70,76),1,lw*.4))
+    c.restore(); c.drawPath(p,paint(ink,1,lw))
+    if D>h*.22: l=skia.Path(); y=D+h*.17; l.moveTo(-W*.24,y); l.quadTo(0,y+h*.05,W*.24,y); c.drawPath(l,paint((190,104,88),1,lw*.6))
+    s.flushAndSubmit(); over(T,skia_rgba(buf),X0,Y0)
+RM=np.array([(240,205),(270,186),(380,193),(470,183),(545,157),(565,160),(602,200),(642,290),(658,380),(648,480),(614,538),(560,550),(430,531),(330,548),(270,558),(212,522),(182,430),(182,340),(203,260)],np.float32)+[350,1000]
+def rage_mouth(im,m):
+    """the artist's own screaming mouth as a separate part: opened, closed and narrowed per syllable"""
+    if 'rm' not in _m:
+        M=np.zeros(im.shape[:2],np.uint8); cv2.fillPoly(M,[RM.astype(np.int32)],255); G=cv2.dilate(M,np.ones((9,9))); c=im[...,:3].astype(np.float32); y0,y1,x0,x1=1100,1620,460,1070
+        c=c[y0:y1,x0:x1]; g=G[y0:y1,x0:x1]; ring=((cv2.dilate(g,np.ones((7,7)))==0)&(c[...,2]>170)&(c.min(2)<190)&(c[...,1]>70)).astype(np.uint8); ring[:, :]=cv2.erode(ring,np.ones((9,9))); ring[470:]=0
+        acc=np.zeros_like(c);W=np.zeros(c.shape[:2],np.float32);s=14.
+        for i in range(6):
+            w=cv2.GaussianBlur(ring.astype(np.float32),(0,0),s);a=cv2.GaussianBlur(c*ring[...,None],(0,0),s);q=np.clip(w/.05,0,1)*(1-W);acc+=a/np.maximum(w,1e-4)[...,None]*q[...,None];W+=q;s*=1.6
+        f=cv2.GaussianBlur((g>0).astype(np.float32),(0,0),4)[...,None]; b=im.copy(); b[y0:y1,x0:x1,:3]=(c*(1-f)+acc/np.maximum(W,1e-3)[...,None]*f).clip(0,255); b=b
+        t=im.copy(); t[...,3]=cv2.GaussianBlur(M,(0,0),1.3); _m['rm']=(b,t)
+    b,t=_m['rm']; wd,up,dn,*_=m; T=b.copy(); sy=.17+.86*min(1,dn+.10*up)/.98; sx=.70+.30*min(1,wd); cx,cy=770.,1190.
+    A=np.float32([[sx,0,cx*(1-sx)],[0,sy,cy*(1-sy)+22*(1-sy)*4]]); y0,y1,x0,x1=1100,1640,460,1070; A[0,2]-=x0; A[1,2]-=y0
+    g=cv2.warpAffine(t,A,(x1-x0,y1-y0),flags=cv2.INTER_AREA); a=g[...,3:]/255.; T[y0:y1,x0:x1,:3]=T[y0:y1,x0:x1,:3]*(1-a)+g[...,:3]*a; return T
+def face(n,m,blink,look):
+    """returns texture with blink / gaze / mouth applied. m = viseme vector or None for the original drawing"""
     im,k,clean=sprite(n); d=P[n]; T=im
-    if blink<=0 and look is None and (native(n,o) or not clean or ('draw' in P[n] and o<=.08)): return im
+    if n=='rage': return rage_mouth(im,m)
+    if blink<=0 and look is None and m is None: return im
     T=im.copy()
-    if clean and not native(n,o) and not('draw' in d and o<=.08):
-        (x0,y0,x1,y1),pt=clean; T[y0:y1,x0:x1,:3]=pt
-        cx,cy,hw,cu,an=d.get('draw') or (d['warp'][0]+0,d['warp'][1]*.62+d['warp'][2]*.38,d['warp'][3]*.72,DC.get(n,0),d['warp'][4]); w,h=x1-x0,y1-y0; buf=np.zeros((h,w,4),np.uint8); s=skia.Surface(buf); c=s.getCanvas()
-        c.translate(cx*k-x0,cy*k-y0); c.rotate(an); W=hw*k*(.95-.42*rnd)*(.85+.15*o); H=hw*k*(.16+.95*o)*(1+.1*rnd); u=cu*hw*k*.16
-        p=skia.Path(); p.moveTo(-W,-u*.6); p.cubicTo(-W*.5,-H*.32+u,W*.5,-H*.32+u,W,-u*.6); p.cubicTo(W*.92,H*.75,W*.45,H,0,H); p.cubicTo(-W*.45,H,-W*.92,H*.75,-W,-u*.6); p.close()
-        c.drawPath(p,paint((74,18,20))); c.save(); c.clipPath(p,skia.ClipOp.kIntersect,True)
-        c.drawOval(skia.Rect.MakeLTRB(-W*.55,H*.45,W*.6,H*1.5),paint((205,98,92)))
-        if rnd<.6: c.drawRect(skia.Rect.MakeLTRB(-W*.8,-H,W*.8,H*.12+u*.3),paint((250,248,240)))
-        c.restore(); c.drawPath(p,paint((22,12,14),1,hw*k*.075)); s.flushAndSubmit(); over(T,skia_rgba(buf),x0,y0)
+    if m is not None and clean and mspec(n):
+        (x0,y0,x1,y1),pt=clean; T[y0:y1,x0:x1,:3]=pt; draw_mouth(T,n,k,m)
     if look is not None and d.get('pr'):
         for (px,py) in d['pup']:
             r=d['pr']*k; e=min(d['eyes'],key=lambda e:abs(e[0]-px)) if d['eyes'] else (px,py,170,150); X,Y=int(px*k),int(py*k)
@@ -103,35 +145,18 @@ def warp(n,T,W,H,A,st):
     b=st.get('breathe',0); y=y+b*h*ss(ny+h*1.4,ny,y)
     for (c,r,pv,name) in d['pins']:
         a,dx,dy=st['pins'].get(name,(0,0,0)); w=1-ss(.45,1,np.hypot(x-c[0],y-c[1])/r)
-        if name=='cape': a=a+dx*np.sin((x-pv[0])/60.+dy)*.5
+        if name[:4]=='cape': a=a+dx*np.sin((x-pv[0])/60.+dy)*.5
         ca=-a*w; rx,ry=x-pv[0],y-pv[1]; xn=pv[0]+rx*np.cos(ca)-ry*np.sin(ca); yn=pv[1]+rx*np.sin(ca)+ry*np.cos(ca)
-        if name!='cape': xn-=dx*w*h; yn-=dy*w*h
+        if name[:4]!='cape': xn-=dx*w*h; yn-=dy*w*h
         x,y=xn,yn
     a,dx,dy=st['head']; w=ss(ny+h*.10,ny-h*.22,y)
     if d.get('full'): fx,fy=d['f']; w=w*(1-ss(h*.62,h*.95,np.hypot(x-fx,(y-fy))))
     rx,ry=x-nx-dx*h*w,y-ny-dy*h*w; ca=-a*w; x=nx+rx*np.cos(ca)-ry*np.sin(ca); y=ny+rx*np.sin(ca)+ry*np.cos(ca)
-    if 'warp' in d:
-        cx,top,bot,hw,an,chin=d['warp']; cy=(top+bot)/2; r=math.radians(an); c0,s0=math.cos(r),math.sin(r)
-        u=(x-cx)*c0+(y-cy)*s0; v=-(x-cx)*s0+(y-cy)*c0; t0=-(bot-top)/2; Hh=bot-top; o=(.84+.22*st['o']) if n=='rage' else (.72+.42*(st['o']-NAT)/(1-NAT)) if native(n,st['o']) else 1.; ch=chin-cy
-        L=t0+Hh*o; end=ch; 
-        o=max(o,.16); B=Hh/2; L=t0+Hh*o; mg=np.maximum(.55*(ch-B)*np.sqrt(np.clip(1-(u/(1.3*hw))**2,0,1)),Hh*.03); E=B+mg
-        v2=np.where(v<t0,v,np.where(v<L,t0+(v-t0)/o,np.where(v<E,B+(v-L)*mg/(E-L),v)))
-        wt=1-ss(1.05,1.22,np.abs(u)/hw); v2=v+(v2-v)*wt
-        wv=(1-ss(1.0,1.6,np.abs(v)/(Hh*.75+hw*.3))); s=1+((st.get('ws',1) if native(n,st['o']) else 1)-1)*wt*wv; u2=u/s
-        x=x+(u2-u)*c0-(v2-v)*s0; y=y+(u2-u)*s0+(v2-v)*c0
+    if mspec(n) and st.get('m') is not None:   # jaw: chin follows the mouth
+        cx,cy,hw,cu,an,ch=mspec(n); jd=hw*st['m'][2]*(.26 if n!='rage' else .10); lo=ch+h*.02; w=ss(cy-hw*.1,ch,y)*(1-ss(lo,lo+h*.20,y))*(1-ss(.10,.40,np.abs(x-cx)/h)); y=y-jd*w
     x=(x*k).astype(np.float32); y=(y*k).astype(np.float32); mx=cv2.resize(x,(gw*q,gh*q),interpolation=cv2.INTER_LINEAR); my=cv2.resize(y,(gw*q,gh*q),interpolation=cv2.INTER_LINEAR)
     # cv2.resize is centre aligned: shift back
     M=np.float32([[1,0,(q-1)/2],[0,1,(q-1)/2]]); mx=cv2.warpAffine(mx,M,(W,H),flags=cv2.INTER_LINEAR|cv2.WARP_INVERSE_MAP); my=cv2.warpAffine(my,M,(W,H),flags=cv2.INTER_LINEAR|cv2.WARP_INVERSE_MAP)
     return cv2.remap(T,mx,my,cv2.INTER_LINEAR,borderMode=cv2.BORDER_REPLICATE if d.get('full') else cv2.BORDER_CONSTANT,borderValue=0)
 def aff(f,scr,s,rot=0,sx=1,sy=1):
     c,n=math.cos(rot),math.sin(rot); M=np.array([[c*s*sx,-n*s*sy],[n*s*sx,c*s*sy]]); t=np.array(scr)-M@np.array(f); return np.hstack([M,t[:,None]])
-if __name__=='__main__':
-    row=[]
-    for i,n in enumerate(['talk','finger','smug','sign','phones','hero','three','scared','whisper','shock','desk','rage','phone','throw','ragehs']):
-        try: sprite(n)
-        except Exception as e: print(n,e); continue
-        for (o,bl,lk) in ((.3,1 if P[n]['eyes'] else 0,None),(.9,0,(-.9,.2))):
-            T=face(n,o,0,bl,lk); s=300/P[n]['h']; g=warp(n,T,400,420,aff(P[n]['f'],(200,215),s),dict(o=o,head=(0.06 if o>.5 else -.06,0,0),pins={'hand':(.15,0,0),'pad':(.15,0,0)}))
-            a=g[...,3:]/255.; row.append((g[...,:3]*a+np.array([120,90,80])*(1-a)).astype(np.uint8))
-    while len(row)%6: row.append(row[0]*0)
-    cv2.imwrite('chk.png',np.vstack([np.hstack(row[i:i+6]) for i in range(0,len(row),6)]))

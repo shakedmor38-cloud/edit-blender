@@ -1,6 +1,7 @@
 import sys
 from engine import *
 from timeline import *
+from visemes import shape,REST
 from bidi.algorithm import get_display
 VERT=len(sys.argv)>1 and sys.argv[1]=='v'
 W,H=(1080,1920) if VERT else (1920,1080)
@@ -34,18 +35,13 @@ def bg(cx,cy,vw,roll=0,tint=None,ta=0,dark=1.):
 def comp(f,g):
     a=g[...,3:].astype(np.float32)/255; return (f*(1-a)+g[...,:3]*a).astype(np.uint8)
 def mouth(s,lt,i):
-    """openness + roundness from the voice envelope and the word being said"""
-    if not s['c'] or s['c'][0]==3: return 0,0
-    pk=max(.05,env[s['f0']:s['f1']].max()); e=float(np.clip((env[i]/(pk*.8))**.8,0,1.05)); at=lt-s['pre']+s['c'][1]; rnd=0
-    for w,a,b in (W1 if s['c'][0]==1 else W2):
-        if a-.02<=at<=b+.05:
-            q=np.clip((at-a)/max(b-a,.01)*len(w),0,len(w)-.01); ch=w[int(q)]; fr=q%1
-            if ch=='ו': rnd=1; e*=.75
-            if ch in 'מבפם' and fr<.55: e*=.18
-            if ch in 'שסזצתדטלנ': e*=.7
-            break
-    else: e*=.25
-    return e,rnd
+    """viseme pose for this frame, scaled a little by how loud the syllable is"""
+    if not s['c'] or s['c'][0]==3 : return REST.copy()
+    at=lt-s['pre']+s['c'][1]; m=shape(s['c'][0],at) if s['c'][1]-.06<=at<=s['c'][2]+.03 else REST.copy()
+    e=env[max(0,i-1):i+2].max()/max(.05,env[s['f0']:s['f1']].max()); g=(.78+.34*min(1,e))*GAIN.get(s['n'],1); m[1:3]*=g; m[0]*=1+.06*(g-1); return m
+GAIN=dict(hi=1.15,title=1.1,lag=1.2,rage=1.05,throw=1.15,whisper=.72,sticky=.72,deadpan=.62,sign=.75,smug=.85,shock=1.15)
+SCREAM=np.array([.92,.24,1.05,1.,0.,.75,.45]); SMALL=np.array([.42,.10,.22,0.,0.,.1,1.])
+def lerp(a,b,q): return a*(1-q)+b*q
 def blinkf(lt,times):
     b=0
     for q in times:
@@ -57,7 +53,7 @@ def sub(fr,s,lt):
     sz=V(58,46); r,w=runs(s['sub'],sz)
     lines=[s['sub']]
     if w>W*V(.86,.8): ws=s['sub'].split(' '); m=(len(ws)+1)//2; lines=[' '.join(ws[:m]),' '.join(ws[m:])]
-    y0=V(1560 if s['n']=='sign' else 1500,1046 if s['n']=='sign' else 985)-(len(lines)-1)*sz*1.35
+    y0=V({'sign':1560,'rage':1790}.get(s['n'],1500),1046 if s['n'] in('sign','rage','lag') else 985)-(len(lines)-1)*sz*1.35
     def d(c):
         for i,l in enumerate(lines):
             _,w=runs(l,sz); y=y0+i*sz*1.36; c.drawRect(skia.Rect.MakeLTRB(W/2-w/2-18,y-sz*.92,W/2+w/2+18,y+sz*.36),skia.Paint(Color=skia.Color(18,14,18,175))); text(c,l,W/2,y,sz)
@@ -96,16 +92,54 @@ def pickle(c,x,y,s,rot,wob=0,bite=0):
     h=skia.Path(); h.moveTo(-45,-165); h.cubicTo(-68,-110,-50,-60,-52,-10); c.drawPath(h,paint((224,250,190),1,13)); c.restore()
     c.drawPath(p,paint((20,22,14),1,11)); c.restore()
 def puppet(fr,n,scr,s,lt,i,S_,**k):
-    o,r=mouth(S_,lt,i); o=k.get('o',o); e=env[max(0,i-1)]/.17 if S_['c'] and S_['c'][0]!=3 else 0
-    if n=='rage': T=face(n,1,0,0,None)
-    else: T=face(n,o,r,k.get('blink',0),k.get('look'))
+    m=k['m'] if 'm' in k else mouth(S_,(i-S_['f0'])/FPS,i); e=env[max(0,i-1)]/.17 if S_['c'] and S_['c'][0]!=3 else 0
+    T=face(n,m,k.get('blink',0),k.get('look'))
     pop=spring(lt,3.2,.34) if k.get('pop',1) else 1; sq=1+(1-pop)*.10
     ha=k.get('ha',0)+.030*noise(lt*1.0,1+len(n))+.02*e*noise(lt*2.2,3); hd=k.get('hd',(0,0)); hy=hd[1]-.022*min(e,1)+.03*(1-pop)
-    st=dict(o=o,head=(ha,hd[0]+.012*noise(lt*.9,5),hy),breathe=.012*math.sin(lt*3.2),pins=k.get('pins',{}),ws=1-.22*r)
+    st=dict(m=m,head=(ha,hd[0]+.012*noise(lt*.9,5),hy),breathe=.012*math.sin(lt*3.2),pins=k.get('pins',{}))
     A=aff(P[n]['f'],scr,s/P[n]['h'],k.get('roll',0),1/sq,sq); g=warp(n,T,W,H,A,st)
     if k.get('light'): 
         L=np.array(k['light'][0],np.float32);q=k['light'][1]; g=g.copy(); g[...,:3]=(g[...,:3]*(1-q+q*L/255*1.5)).clip(0,255)
     return comp(fr,g) if not P[n].get('full') else g[...,:3].copy(),A
+_b={}
+def angle(n,c,vw,roll,lt,i,s,depth=1.02,**k):
+    """a full camera set-up: own background plate + cut-out. c = look-at point, vw = visible width in drawing pixels"""
+    if n not in _b: _b[n]=cv2.imread(f'B_{n}.png')
+    sc=W/vw; c=(c[0]+5*noise(lt,2),c[1]+4*noise(lt,9)); A=aff(c,(W/2,H/2),sc,roll); fr=cv2.warpAffine(_b[n],A[:2],(W,H),flags=cv2.INTER_LINEAR,borderMode=cv2.BORDER_REFLECT)
+    if k.pop('screen',None) is not None: pass
+    f=P[n]['f']; p=A@np.array([f[0],f[1],1.]); return puppet(fr,n,(p[0],p[1]),P[n]['h']*sc*depth,lt,i,s,roll=roll,pop=0,**k)
+QS=np.float32([(352,238),(1338,212),(1338,842),(366,866)])
+def back(lt,i,s,c,vw,tex):
+    if 'ots' not in _b: _b['ots']=cv2.imread('B_ots.png')
+    keep=_b['ots']
+    if tex is None:   # live game on the monitor
+        G=game(); sh=(6*math.sin(lt*50),5*math.sin(lt*41)); tex=cv2.warpAffine(G,np.float32([[1.06,0,-40+sh[0]],[0,1.06,-30+sh[1]]]),(G.shape[1],G.shape[0]),borderMode=cv2.BORDER_REFLECT)
+    h,w=tex.shape[:2]; Mx=cv2.getPerspectiveTransform(np.float32([(0,0),(w,0),(w,h),(0,h)]),QS); x0,y0,x1,y1=340,200,1350,880; Mx=np.array([[1,0,-x0],[0,1,-y0],[0,0,1.]])@Mx
+    t=cv2.warpPerspective(tex,Mx,(x1-x0,y1-y0),flags=cv2.INTER_AREA); a=cv2.warpPerspective(np.full((h,w),255,np.uint8),Mx,(x1-x0,y1-y0))[...,None]/255.
+    b=keep.copy(); b[y0:y1,x0:x1]=b[y0:y1,x0:x1]*(1-a)+t*a; _b['ots']=b
+    n=s['n']; mv=1 if n=='ots' else 0
+    fr,_=angle('ots',c,vw,0,lt,i,s,m=None,depth=1.04+(.25*ss(.42,1.,lt) if mv else 0),pins={'hand':(.04*math.sin(lt*26)*mv,0,0),'handR':(.05*math.sin(lt*17)*mv,0,0)},ha=.05*math.sin(lt*9)*mv+(0 if mv else .10*spring(lt-.45,2.4,.4)),hd=(0,0 if mv else -.05*spring(lt-.1,3.5,.3)*(1-ss(.35,.6,lt))))
+    _b['ots']=keep; return fr
+def board_tex():
+    if 'bt' not in _b:
+        im=np.zeros((840,1300,3),np.uint8); im[:]=(52,20,26); s=skia.Surface(np.zeros((840,1300,4),np.uint8)); buf=np.zeros((840,1300,4),np.uint8); s=skia.Surface(buf); c=s.getCanvas()
+        text(c,'טבלת המנצחים',650,170,120,(255,221,64)); c.drawRRect(skia.RRect.MakeRectXY(skia.Rect.MakeXYWH(60,260,1180,230),30,30),paint((255,196,58))); text(c,'1. סבתא_רחל_1948',1190,415,118,(38,16,34),align='r')
+        c.drawRRect(skia.RRect.MakeRectXY(skia.Rect.MakeXYWH(60,540,1180,190),30,30),paint((72,62,118))); text(c,'2. מלך הגיימינג',1190,675,96,(214,206,240),align='r'); s.flushAndSubmit(); over(im,skia_rgba(buf),0,0); _b['bt']=im
+    return _b['bt']
+def pov(lt):
+    """over his shoulder: the chat with grandma on the phone"""
+    im=_b.setdefault('pov',cv2.imread('q_back.png')); st=int(lt>.25)+int(lt>.85)
+    if ('chat',st) not in _b:
+        w,h=760,1500; buf=np.zeros((h,w,4),np.uint8); s=skia.Surface(buf); c=s.getCanvas(); c.clear(skia.Color(24,20,40)); c.drawRect(skia.Rect.MakeWH(w,290),paint((60,46,104))); text(c,'סבתא רחל',690,220,104,(255,255,255),align='r')
+        for j,(tx,y) in enumerate((('קל מדי חחח',400),('עוד סיבוב?',670))):
+            if st>j: _,tw=runs(tx,100); c.drawRRect(skia.RRect.MakeRectXY(skia.Rect.MakeLTRB(700-tw-80,y,710,y+200),50,50),paint((255,196,58))); text(c,tx,670,y+134,100,(38,16,34),align='r')
+        if st<2:
+            y=400+270*st
+            for j in range(3): c.drawCircle(560+j*56,y+90,18,paint((150,140,190)))
+        s.flushAndSubmit(); t=skia_rgba(buf)[...,2::-1].copy()
+        q=np.float32([(903,490),(1262,560),(1040,1338),(690,1262)]); M=cv2.getPerspectiveTransform(np.float32([(0,0),(w,0),(w,h),(0,h)]),q); tt=cv2.warpPerspective(t,M,(im.shape[1],im.shape[0]),flags=cv2.INTER_AREA,borderMode=cv2.BORDER_REPLICATE)
+        f=im.astype(np.float32); a=np.clip((f[...,1]-np.maximum(f[...,0],f[...,2])-25)/60,0,1); a=cv2.GaussianBlur(cv2.dilate(a,np.ones((3,3))),(0,0),.8)[...,None]; o=f.copy(); o[...,1]=np.minimum(f[...,1],np.where(a[...,0]>.02,np.maximum(f[...,0],f[...,2]),f[...,1])); _b[('chat',st)]=(o*(1-a)+tt*a).clip(0,255).astype(np.uint8)
+    z=1+.10*lt; vw=V(1340,1392)/z; cy=V(1212,850); return cv2.warpAffine(_b[('chat',st)],aff((V(700,696)+6*noise(lt,2),cy+5*noise(lt,9)),(W/2,H/2),W/vw,V(0,.0)+.012*math.sin(lt*2))[:2],(W,H),flags=cv2.INTER_AREA if W/vw<1 else cv2.INTER_CUBIC,borderMode=cv2.BORDER_REFLECT)
 def rays(fr,cx,cy,t,col,al,n=22,r0=.5):
     def d(c):
         rg=np.random.default_rng(int(t*12)); D=math.hypot(W,H)
@@ -130,7 +164,7 @@ def scene(i):
         fr,_=puppet(fr,'desk',(V(480,960)+hx,V(1010,690)+hy),V(700,560)*z,lt,i,s,blink=blinkf(lt,(.5,)),pins={'pad':(.16*math.sin(lt*9),0,-.02),'hand':(.14*math.sin(lt*12),0,0)},hd=(0,-.03*spring(lt-.94,3,.25)))
         if lt>.86:
             q=spring(lt-.86,3,.36); m=art('title'); fr=place(fr,m,W/2,V(420,205)+hy,V(.60,.68)*(2.2-1.2*min(q,1.12)),.05*(1-q)+.012*math.sin(lt*9))
-    elif n in('talk','finger','smug','three','sign','phones'):
+    elif n in('finger','three','sign','phones') and not(n=='phones' and lt>.76):
         cfg=dict(talk=(700,330,640,430,640,.0),finger=(800,300,760,480,690,.04),smug=(860,330,900,510,860,-.03),three=(700,320,680,430,620,0),sign=(740,340,660,370,560,0),phones=(780,330,760,480,720,.0))[n]
         bx,by,vh,hv,hh,rl=cfg; z=1+dict(smug=.10,sign=.03,phones=.12).get(n,.05)*u
         fr=bg(bx-14*u,by,V(330,1000)/(1+.6*(z-1)),rl*.6)
@@ -149,16 +183,19 @@ def scene(i):
                 text(c,'מבחן מחר!',366,888,64,(40,28,24)); text(c,'(חשבון)',366,955,44,(150,40,34)) if VERT else None
             layer(fr,d)
         if n=='phones' : fr=(fr*(1-.15*u)).astype(np.uint8)
-    elif n=='hero':
-        z=1+.10*u; fr=bg(740,250,V(330,820)/z,-.05,(70,40,190),.30); cx,cy=W/2,V(640,380)
-        def d(c):
-            for j in range(14):
-                a=j/14*2*math.pi+lt*.35; p=skia.Path(); p.moveTo(cx,cy); R=2400; p.lineTo(cx+R*math.cos(a),cy+R*math.sin(a)); p.lineTo(cx+R*math.cos(a+.2),cy+R*math.sin(a+.2)); p.close(); c.drawPath(p,paint2((255,214,90),70))
-        layer(fr,d); fr,_=puppet(fr,'hero',(cx+hx,cy+V(60,20)+hy),V(420,440)*z,lt,i,s,pins={'cape':(.10*math.sin(lt*7),.35,-lt*11)},blink=blinkf(lt,(1.15,)),roll=.03)
+    elif n=='hero':   # camera on the floor, looking up
+        z=1+.09*u; fr,_=angle('low',(1350,V(650,640)),V(980,2000)/z,V(-.05,-.07)+.03*u,lt,i,s,pins={'cape':(.05*math.sin(lt*6),.10,-lt*9),'capeR':(.05*math.sin(lt*6+1),.10,lt*9)},blink=blinkf(lt,(1.15,)),depth=1.03)
         def sp(c):
             for j in range(7):
-                q=(lt*1.4+j*.37)%1; a=j*2.4; x,y=cx+V(430,620)*math.cos(a),cy+V(520,330)*math.sin(a); r=26*math.sin(math.pi*q); p=skia.Path(); p.moveTo(x,y-r*1.8); p.quadTo(x,y,x+r*1.2,y); p.quadTo(x,y,x,y+r*1.8); p.quadTo(x,y,x-r*1.2,y); p.quadTo(x,y,x,y-r*1.8); c.drawPath(p,paint((255,246,200)))
+                q=(lt*1.4+j*.37)%1; a=j*2.4; x,y=W/2+V(430,680)*math.cos(a),H*.42+V(520,330)*math.sin(a); r=26*math.sin(math.pi*q); p=skia.Path(); p.moveTo(x,y-r*1.8); p.quadTo(x,y,x+r*1.2,y); p.quadTo(x,y,x,y+r*1.8); p.quadTo(x,y,x-r*1.2,y); p.quadTo(x,y,x,y-r*1.8); c.drawPath(p,paint((255,246,200)))
         layer(fr,sp)
+    elif n=='smug':   # ceiling camera: suddenly very small
+        q=1-math.exp(-3.2*lt); fr,_=angle('high',(1400,V(800,760)),V(560,1180)*(1-q)+V(850,2250)*q,V(.10,.12)*(1-q)-.02,lt,i,s,blink=blinkf(lt,(1.25,1.45)),ha=.05*ss(.9,1.1,lt),depth=1.02)
+    elif n in('talk','phones'):   # side camera
+        if n=='phones': u=(lt-.76)/(s['d']-.76)+1
+        z=1+.10*u; fr,_=angle('side',(V(1330,1560)+60*u,V(800,790)),V(850,2050)/z,0,lt,i,s,pins={'hand':(.03*math.sin(lt*19),0,.004*math.sin(lt*31))},blink=blinkf(lt,(.75,)),depth=1.03)
+    elif n=='ots':    # behind his back, then dive into the screen
+        q=ss(.42,1.0,lt)**1.6; vw=V(850,2500)*(1-q)+V(560,960)*q; fr=back(lt,i,s,(1390+(690-1390)*q,V(750,760)*(1-q)+V(560,540)*q),vw,None)
     elif n=='game':
         G=game(); hit=1.15; k=lt>=hit; tt=min(lt,hit); sh=0 if k else 9
         gx,gy=sh*math.sin(tt*61),sh*math.sin(tt*47); z=1.03+.10*tt+(.10*math.exp(-6*(lt-hit)) if k else 0); hh,ww=G.shape[:2]; sc=max(W/ww,H/hh)*z
@@ -186,7 +223,7 @@ def scene(i):
         fr=bg(700,330,V(330,1000)/(1+.4*(z-1)),0,(60,50,235),.34+.12*fl); 
         if q>0: rays(fr,W/2,V(1150,480),lt,(255,226,214),0,24,.40)
         lk=(-.55,.0) if lt<.42 else (.05,.1); shk=q*7*math.sin(lt*70)*math.exp(-1.2*max(0,lt-.75))
-        fr,_=puppet(fr,'shock',(V(500,1185)+hx+shk,V(1235,500)+hy),V(700,790)*z,lt+.5,i,s,look=lk,blink=blinkf(lt,(.30,.52)),o=None if 0 else (mouth(s,lt,i)[0] if lt<.8 else max(.7,mouth(s,lt,i)[0]) if lt<1.5 else mouth(s,lt,i)[0]),pop=0)
+        fr,_=puppet(fr,'shock',(V(500,1185)+hx+shk,V(1235,500)+hy),V(700,790)*z,lt+.5,i,s,look=lk,blink=blinkf(lt,(.30,.52)),m=lerp(lerp(REST,SMALL,ss(.35,.5,lt)),mouth(s,lt,i),ss(.72,.8,lt)) if lt<.8 else mouth(s,lt,i),pop=0)
     elif n=='lag':
         z=1+.08*u; k=8*math.exp(-3*lt); fr,_=puppet(None,'ragehs',(V(540,1010)+k*math.sin(lt*80),V(860,262)+k*math.sin(lt*67)),V(1144,1420)*z,lt+1,i,s,pop=0,roll=V(.05*noise(lt*3,2),0))
     elif n=='throw':
@@ -206,8 +243,8 @@ def scene(i):
                 for j in range(9): a=rg.uniform(0,6.28); v=rg.uniform(400,1100); x=cx+v*q*math.cos(a); y=cy+v*q*math.sin(a)+1500*q*q; c.save(); c.translate(x,y); c.rotate(j*40+q*700); c.drawRect(skia.Rect.MakeWH(rg.uniform(20,46),rg.uniform(14,30)),paint((58,60,72))); c.drawRect(skia.Rect.MakeWH(30,18),paint((16,14,18),1,5)); c.restore()
             layer(fr,d); r=max(0,1-q/.1); fr=(fr*(1-r*.7)+255*r*.7).astype(np.uint8); dy=int(16*math.exp(-9*q)*math.sin(q*90)); fr=np.roll(fr,dy,0)
     elif n in('whisper','sticky'):
-        w=n=='whisper'; z=(1 if w else 1.22)+.05*u; fr=bg(V(860,840),V(360,360),V(320,900)/(1+.5*(z-1)),0,None,0,.8)
-        fr,_=puppet(fr,'whisper',(V(520,1060 if w else 1000)+hx,V(830,540)+hy),V(1090,930)*z,lt,i,s,pins={'hand':(.05*math.sin(lt*8),0,.012*math.sin(lt*11))},ha=.04*math.sin(lt*2.4)-.03,blink=blinkf(lt,(.5,) if w else (.2,.95,1.15)))
+        w=n=='whisper'; z=(1 if w else 1.22)+.05*u; rl=.09 if w else -.10; fr=bg(V(860,840),V(360,360),V(320,900)/(1+.5*(z-1)),rl,None,0,.8)
+        fr,_=puppet(fr,'whisper',(V(520,1060 if w else 1000)+hx,V(830,540)+hy),V(1090,930)*z,lt,i,s,roll=rl,pins={'hand':(.05*math.sin(lt*8),0,.012*math.sin(lt*11))},ha=.04*math.sin(lt*2.4)-.03,blink=blinkf(lt,(.5,) if w else (.2,.95,1.15)))
         q=spring(lt-.58,2.6,.28) if w else 1
         if w and lt>.58 or not w:
             st=0 if w else .08*math.sin(lt*16)
@@ -220,22 +257,25 @@ def scene(i):
                 layer(fr,d)
     elif n=='rage':
         z=1+.16*u; k=10*(.3+env[i]*4); 
-        fr,_=puppet(None,'rage',(V(540,960)+k*math.sin(lt*91),V(860,V(0,330))+k*math.sin(lt*73)),V(1560,1800)*z,lt+1,i,s,pop=0,o=min(1,mouth(s,lt,i)[0]))
+        fr,_=puppet(None,'rage',(V(540,960)+k*math.sin(lt*91),V(860,V(0,330))+k*math.sin(lt*73)),V(1560,1800)*z,lt+1,i,s,pop=0)
         if u>0: pass
     elif n=='board': fr=board(lt)
+    elif n=='mom' and lt<1.12:   # behind him: the leaderboard is still on the screen
+        fr=back(lt,i,s,(V(1330,1240)-40*lt,V(750,740)),V(850,2200)/(1+.05*lt),board_tex())
+    elif n=='deadpan' and lt<1.42: fr=pov(lt)
     elif n in('mom','mom2'):
-        w=n=='mom'; z=(1 if w else 1.75)+.07*u; k=14*math.exp(-9*(lt%.12))*(lt<.26 and w); fr=bg(V(640,640),330,V(330,950)/(1+.4*(z-1)),0,None,0,.85)
+        w=n=='mom'; z=(1 if w else 1.75)+.07*u if not w else 1.12+.07*u; _z=(1 if w else 1.75)+.07*u; k=14*math.exp(-9*(lt%.12))*(lt<.26 and w); fr=bg(V(640,640),330,V(330,950)/(1+.4*(z-1)),0,None,0,.85)
         lk=(-.2,.1) if lt<.35 and w else ((.85,-.05) if w else (.0,.0)); lt2=lt
         if w and lt>1.35: lk=(.85+.08*math.sin(lt*40),-.05)
-        o=.95 if w and lt>1.2 else (.25 if w else .8)
-        fr,_=puppet(fr,'scared',(V(520,900)+hx+k,V(800,500)+hy+k*.6),V(860,700)*z,lt,i,s,look=lk,o=o,blink=blinkf(lt,(.30,1.18) if w else (.55,.75)),ha=.05*spring(lt-.35,2,.4) if w else .05,pop=0 if w else 1,hd=(0,0) if w else (.004*math.sin(lt*70),0))
+        mm=(lerp(SMALL,SCREAM*[1,1,.62+.05*math.sin(lt*31),1,1,1,1],spring(lt-1.35,4,.5)) if w else SCREAM*[1,1,.85+.06*math.sin(lt*37),1,1,1,1])
+        fr,_=puppet(fr,'scared',(V(520,900)+hx+k,V(800,500)+hy+k*.6),V(860,700)*z,lt,i,s,look=lk,m=mm,blink=blinkf(lt,(.30,1.18) if w else (.55,.75)),ha=.05*spring(lt-.35,2,.4) if w else .05,pop=0 if w else 1,hd=(0,0) if w else (.004*math.sin(lt*70),0))
         def d(c):
             for j in range(2):
                 hh=V(860,700)*z; q=(lt*.5+j*.45+(0 if w else .2))%1; x=V(520,900)+hx+(-.285,.275)[j]*hh; y=V(800,500)+hy+(-.10+.42*q)*hh; r=V(17,17)*z*min(1,q*5); p=skia.Path(); p.moveTo(x,y-2*r); p.cubicTo(x+r*1.4,y,x+r,y+r*1.2,x,y+r*1.2); p.cubicTo(x-r,y+r*1.2,x-r*1.4,y,x,y-2*r); c.drawPath(p,paint((206,236,255))); c.drawPath(p,paint((22,30,44),1,5))
         layer(fr,d)
     elif n=='deadpan':
-        z=1+.05*ss(0,3,lt); up_=ss(.35,1.0,lt); y=V(780,V(0,500))-V(420,1000)*(1-up_) 
-        fr,_=puppet(None,'phone',(V(540,960),y),V(1190,1420)*z,lt*.45+2,i,s,pop=0,blink=blinkf(lt,(1.12,3.72)),ha=-.02)
+        z=1+.05*ss(0,3,lt); up_=1; y=V(780,V(0,500))-V(420,1000)*(1-up_) 
+        fr,_=puppet(None,'phone',(V(540,960),y),V(1190,1420)*z,lt*.45+2,i,s,pop=0,blink=blinkf(lt,(1.75,4.3)),ha=-.02)
     else: fr=end(lt)
     sub(fr,s,lt)
     if n in('title',) and lt<.07: pass
